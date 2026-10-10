@@ -181,8 +181,11 @@ async function recordPace($: EngineInterface, limits: Limit[], now: number) {
     }
     next[id] = kept
     const oldest = kept[0]
-    if (oldest !== undefined && now - oldest.t >= PACE_MIN_SPAN_MS && l.percent > oldest.pct) {
-      rates[l.kind] = (l.percent - oldest.pct) / (now - oldest.t)
+    // Percents come whole, so 4 to 5 may be 4.9 to 5.0: the rise counted is the least it can be,
+    // one point under the difference, or one tick would read as a runaway pace
+    const rise = oldest !== undefined ? l.percent - oldest.pct - 1 : 0
+    if (oldest !== undefined && now - oldest.t >= PACE_MIN_SPAN_MS && rise > 0) {
+      rates[l.kind] = rise / (now - oldest.t)
     }
   }
   if (isChanged || Object.keys(log).length !== Object.keys(next).length) await $.store.set(PACE_KEY, next)
