@@ -14,7 +14,12 @@ import {
   formatTokens,
   formatUsd,
   fromBase64,
+  folderSwitches,
+  followAliases,
   gitDecision,
+  isForcePush,
+  keptPace,
+  parsePorcelainZ,
   mainCheckout,
   switchesFor,
   isSensitivePath,
@@ -124,6 +129,8 @@ describe('formatting', () => {
     expect(prettyModel('claude-opus-5-5')).toBe('Opus 5.5')
     expect(prettyModel('claude-haiku-4-5-20251001')).toBe('Haiku 4.5')
     expect(prettyModel('some-other-model')).toBe('some-other-model')
+    expect(prettyModel('claude-opus-5')).toBe('Opus 5')
+    expect(prettyModel('claude-sonnet-4-20250514')).toBe('Sonnet 4')
   })
 
   test('bar cells show any use and never overflow', () => {
@@ -322,6 +329,80 @@ describe('git switches', () => {
     expect(looseGitSteps('env git commit -m x').steps).toEqual(['commit'])
   })
 
+  test('sees a step behind a shell keyword, a login shell or a broken line', () => {
+    for (const command of [
+      'for r in a b; do git -C $r push; done',
+      'if true; then git push; fi',
+      'if ! git push; then echo no; fi',
+      'while true\ndo\n  git push\ndone',
+      'case $x in a) git push;; esac',
+      "bash -lc 'git push'",
+      'zsh -ic "git push"',
+      'git -C /r \\\n  push',
+    ]) {
+      expect(looseGitSteps(command).steps).toEqual(['push'])
+    }
+  })
+
+  test('sees what runs beside or through a heredoc', () => {
+    expect(looseGitSteps("cat > notes.md <<'EOF' && git push\nhi\nEOF").steps).toEqual(['push'])
+    expect(looseGitSteps("git commit -F - <<'EOF' && git push\nmsg\nEOF").steps).toEqual(['commit', 'push'])
+    expect(looseGitSteps("cat <<'EOF' | bash\ngit push\nEOF").steps).toEqual(['push'])
+    expect(looseGitSteps('cat <<EOF\n$(git push)\nEOF').steps).toEqual(['push'])
+    expect(looseGitSteps("cat <<'EOF'\n$(git push)\nEOF").steps).toEqual([])
+  })
+
+  test('follows an alias of an alias, and ends on a loop', async () => {
+    const config: Record<string, string> = { a: 'b', b: 'push', c: 'd', d: 'c', f: 'push -f', l: 'log --oneline', p: '-p push' }
+    const follow = (name: string) => followAliases([name], async word => config[word] ?? null)
+    expect(await follow('a')).toEqual({ steps: ['push'], isForced: false })
+    expect(await follow('p')).toEqual({ steps: ['push'], isForced: false })
+    expect(await follow('f')).toEqual({ steps: ['push'], isForced: true })
+    expect((await follow('c')).steps).toEqual([])
+    expect((await follow('l')).steps).toEqual([])
+    expect((await follow('unknown')).steps).toEqual([])
+  })
+
+  test('tells a force push from a plain one', () => {
+    for (const command of ['git push --force', 'cd /r && git push -f', 'git push -uf origin main', 'git push --force-with-lease', 'git push origin +main', 'git push --mirror', 'git push \\\n --force']) {
+      expect(isForcePush(command)).toBe(true)
+    }
+    for (const command of ['git push', 'git push -u origin fix-force', 'git push --follow-tags', 'git push && rm -f x']) {
+      expect(isForcePush(command)).toBe(false)
+    }
+    expect(isForcePush('git up --force', ['up'])).toBe(true)
+  })
+
+  test('a repo in an auto folder takes its switches, a new one too', () => {
+    const folders = { '/code/sokmo-io': all }
+    expect(switchesFor({}, '/code/sokmo-io/website', '/code/sokmo-io/website', folders)).toEqual(all)
+    expect(switchesFor({}, '/code/sokmo-io/new/deep', '/code/sokmo-io/new/deep', folders)).toEqual(all)
+  })
+
+  test('a repo on ask in an auto folder stays on ask', () => {
+    expect(switchesFor({ '/code/x/apt': none }, '/code/x/apt', '/code/x/apt', { '/code/x': all })).toEqual(none)
+    // ...and so does its worktree
+    expect(switchesFor({ '/code/x/apt': none }, '/code/x/apt-wt', '/code/x/apt', { '/code/x': all })).toEqual(none)
+  })
+
+  test("a worktree outside the folder follows its main checkout's folder", () => {
+    expect(switchesFor({}, '/private/tmp/wt', '/code/x/app', { '/code/x': all })).toEqual(all)
+    // A worktree put in an auto folder does not borrow from it
+    expect(switchesFor({}, '/code/x/wt', '/elsewhere/app', { '/code/x': all })).toEqual(none)
+  })
+
+  test('the nearest folder wins, and only whole names match', () => {
+    const folders = { '/code': all, '/code/sokmo-io': none }
+    expect(folderSwitches(folders, '/code/sokmo-io/app')).toEqual(none)
+    expect(folderSwitches(folders, '/code/sokmo-io-lama/app')).toEqual(all)
+    expect(folderSwitches({ '/code/sokmo-io': all }, '/code/sokmo-io-lama')).toBe(undefined)
+    expect(folderSwitches({ '/': all }, '/code')).toEqual(all)
+  })
+
+  test("a repo's own switches do not spread to a repo nested in it", () => {
+    expect(switchesFor({ '/code/app': all }, '/code/app/vendor/lib', '/code/app/vendor/lib', {})).toEqual(none)
+  })
+
   test('a heredoc fed to a program is data; one fed to a shell is run', () => {
     expect(looseGitSteps("python3 - <<'PY'\ns.replace('`push [remote]`', x)\nprint('git push')\nPY").steps).toEqual([])
     expect(looseGitSteps('cat <<EOF > notes.md\ngit commit -m x\nEOF').steps).toEqual([])
@@ -377,6 +458,33 @@ describe('git status', () => {
   })
 })
 
+describe('changed files', () => {
+  test('reads paths whole, and leaves out where a rename came from', () => {
+    const files = parsePorcelainZ('?? my app/.env\0R  new name.ts\0old.ts\0 M src/a.ts\0')
+    expect(files).toEqual([
+      { code: '??', path: 'my app/.env' },
+      { code: 'R ', path: 'new name.ts' },
+      { code: ' M', path: 'src/a.ts' },
+    ])
+    expect(files.filter(f => isSensitivePath(f.path))).toHaveLength(1)
+    expect(parsePorcelainZ('')).toEqual([])
+  })
+})
+
+describe('pace log', () => {
+  test('keeps windows another session logged until they reset or go stale', () => {
+    const now = Date.parse('2026-10-02T12:00:00Z')
+    const hour = 3_600_000
+    const live = [{ t: now - hour, pct: 4 }]
+    const log = {
+      'five_hour@2026-10-02T14:00:00Z': live,
+      'five_hour@2026-10-02T11:00:00Z': live,
+      'seven_day@2026-10-05T00:00:00Z': [{ t: now - 4 * hour, pct: 4 }],
+    }
+    expect(keptPace(log, now, 3 * hour)).toEqual({ 'five_hour@2026-10-02T14:00:00Z': live })
+  })
+})
+
 describe('commit messages', () => {
   test('drops fences, quotes and credit lines, and keeps apostrophes', () => {
     const written = "```\nfix: keep the switch state\n\nThe refresh wrote it back. It's fixed now.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/x\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n```"
@@ -390,6 +498,13 @@ describe('commit messages', () => {
 })
 
 describe('git guide', () => {
+  test('outside a repo, speaks of the repos inside the folder', () => {
+    const text = gitGuide('/code/sokmo-io', { commit: true, push: false }, false, true)
+    expect(text).toContain('This folder is not a git repo')
+    expect(text).toContain('commit is auto, push is ask')
+    expect(text).toContain("git -C '/absolute/path/of/the/repo' push")
+  })
+
   test('names the plain form and each switch, and the credit rule only when asked', () => {
     const guide = gitGuide('/code/repo', { commit: true, push: false }, true)
     expect(guide.includes("git -C '/code/repo' commit")).toBe(true)

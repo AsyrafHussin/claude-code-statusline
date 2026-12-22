@@ -99,7 +99,9 @@ export type Snapshot = {
   limits: Limit[]
   // Subagents running right now
   agents: number
-  // The repo's switches: whether Claude may commit, and push, without asking; null outside a repo
+  // Outside a repo, the session's folder, whose switches stand for the repos inside it; null in a repo
+  gitFolder: string | null
+  // The repo's switches, or the folder's: whether Claude may commit, and push, without asking
   gitAuto: { commit: boolean; push: boolean } | null
 }
 

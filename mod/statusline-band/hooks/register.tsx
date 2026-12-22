@@ -9,14 +9,18 @@ import { BEATBOT_SLEEP_MS } from './layout'
 import type { MusicCommand } from './band'
 import type { Action } from './band'
 import {
-  aliasSteps,
   cleanCommitMessage,
   formatReset,
   livePosition,
   lyricAt,
   lyricsUrl,
   parseLyrics,
+  followAliases,
   gitDecision,
+  isForcePush,
+  keptPace,
+  parsePorcelainZ,
+  folderSwitches,
   mainCheckout,
   switchesFor,
   gitGuide,
@@ -169,7 +173,7 @@ async function openHistory($: EngineInterface, today: string) {
 // in percent per millisecond: from the oldest reading in the lookback to now
 async function recordPace($: EngineInterface, limits: Limit[], now: number) {
   const log = ((await $.store.get(PACE_KEY)) as PaceLog | undefined) ?? {}
-  const next: PaceLog = {}
+  const next: PaceLog = keptPace(log, now, PACE_LOOKBACK_MS)
   const rates: Record<string, number> = {}
   let isChanged = false
   for (const l of limits) {
@@ -242,6 +246,9 @@ async function localResetTime($: EngineInterface, iso: string, now: number) {
 
 // Per repo, by its root: whether Claude may commit, and push, without asking
 const GIT_AUTO_KEY = 'git-auto-v1'
+// The same per folder that is no repo, for the repos inside it. Kept apart, so a repo's own switches
+// never spread to the repos nested in it
+const FOLDER_AUTO_KEY = 'git-auto-folders-v1'
 
 // git in a folder, with its output, or null when it could not run
 const runGit = ($: EngineInterface, dir: string, args: string[], timeoutMs = GIT_TIMEOUT.timeoutMs) =>
@@ -258,6 +265,18 @@ async function repoRoot($: EngineInterface, dir: string) {
   // Only a found root is kept: a folder outside a repo may become one
   if (root !== null) roots.set(dir, root)
   return root
+}
+
+// The folder whose switches the band shows outside a repo: the session's, with links resolved as git
+// resolves a repo's root. Null in a repo, and when git failed for any other reason than there being none:
+// a repo git could not read must not pass for a plain folder
+async function plainFolder($: EngineInterface, cwd: string) {
+  const top = await $.process
+    .run(['git', '-C', cwd, 'rev-parse', '--show-toplevel'], { ...GIT_TIMEOUT, env: { LC_ALL: 'C' } })
+    .catch(() => null)
+  if (top === null || top.exitCode === 0 || !top.stderr.includes('not a git repository')) return null
+  const real = await $.process.run(['realpath', cwd], GIT_TIMEOUT).catch(() => null)
+  return (real?.exitCode === 0 && real.stdout.trim()) || cwd
 }
 
 // The repo as the band shows it, in four git runs: status (branch, upstream, ahead and behind, stashes,
@@ -295,30 +314,40 @@ async function readGit($: EngineInterface, cwd: string): Promise<Snapshot['git']
   }
 }
 
-const readAllGitAuto = async ($: EngineInterface) =>
-  ((await $.store.get(GIT_AUTO_KEY)) as Record<string, GitAuto> | undefined) ?? {}
+const readSwitches = async ($: EngineInterface, key: string) =>
+  ((await $.store.get(key)) as Record<string, GitAuto> | undefined) ?? {}
 
-// A worktree with no switches of its own takes those of the repo it was made from
+// The repo a worktree was made from (a plain checkout is its own), or null when git would not say
 async function mainCheckoutOf($: EngineInterface, root: string) {
   const common = await runGit($, root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  return mainCheckout(root, common?.exitCode === 0 ? common.stdout : null)
+  return common?.exitCode === 0 ? mainCheckout(root, common.stdout) : null
 }
 
+// A repo's switches: its own, its main checkout's, or its folder's. With the main checkout unknown only
+// its own count, since a worktree's place says nothing of the repo it belongs to
 async function readGitAuto($: EngineInterface, root: string): Promise<GitAuto> {
-  return switchesFor(await readAllGitAuto($), root, await mainCheckoutOf($, root))
+  const main = await mainCheckoutOf($, root)
+  const [all, folders] = await Promise.all([readSwitches($, GIT_AUTO_KEY), readSwitches($, FOLDER_AUTO_KEY)])
+  return main === null ? switchesFor(all, root, root) : switchesFor(all, root, main, folders)
 }
 
-// Flips one switch, auto or ask, for the repo the session is in, and redraws the band with it. A
-// worktree flips from the switches it shows, inherited ones included, and from then on keeps its own
+// A plain folder's switches: its own, or those of the nearest folder above it
+const readFolderAuto = async ($: EngineInterface, folder: string): Promise<GitAuto> =>
+  folderSwitches(await readSwitches($, FOLDER_AUTO_KEY), folder) ?? REVIEW
+
+// Flips one switch, auto or ask, for the repo the session is in, or outside one for its folder, and
+// redraws the band with it. It flips from the switch shown, an inherited one included, and from then on
+// the repo or folder keeps its own
 async function toggleGitAuto($: EngineInterface, step: GitStep) {
-  const root = (await read($, snap))?.git?.root
-  if (!root) return
-  const main = await mainCheckoutOf($, root)
-  // Read right before the write, so a switch another session flipped meanwhile is kept
-  const all = await readAllGitAuto($)
-  const was = switchesFor(all, root, main)
+  const shown = await read($, snap)
+  const root = shown?.git?.root
+  const place = root ?? shown?.gitFolder
+  if (!place) return
+  const key = root ? GIT_AUTO_KEY : FOLDER_AUTO_KEY
+  const was = root ? await readGitAuto($, root) : await readFolderAuto($, place)
   const next = { ...was, [step]: !was[step] }
-  await $.store.set(GIT_AUTO_KEY, { ...all, [root]: next })
+  // Read right before the write, so a switch another session flipped meanwhile is kept
+  await $.store.set(key, { ...(await readSwitches($, key)), [place]: next })
   await update($, snap, was => (was ? { ...was, gitAuto: next } : was))
 }
 
@@ -342,16 +371,12 @@ async function pendingSummary($: EngineInterface, root: string, steps: GitStep[]
   return parts.join(' · ')
 }
 
-// The steps the aliases in a command take, looked up in the repo's git config
-async function stepsOfAliases($: EngineInterface, dir: string, aliases: string[]) {
-  const found = await Promise.all(
-    aliases.map(async alias => {
-      const expansion = await runGit($, dir, ['config', '--get', `alias.${alias}`])
-      return expansion?.exitCode === 0 ? aliasSteps(expansion.stdout) : []
-    }),
-  )
-  return found.flat()
-}
+// What the aliases in a command do, looked up in the repo's git config
+const readAliases = ($: EngineInterface, dir: string, aliases: string[]) =>
+  followAliases(aliases, async alias => {
+    const expansion = await runGit($, dir, ['config', '--get', `alias.${alias}`])
+    return expansion?.exitCode === 0 ? expansion.stdout : null
+  })
 
 // ── The snapshot: everything the band shows, read in one refresh
 
@@ -398,7 +423,7 @@ async function readAndDraw($: EngineInterface) {
   const limits = readings.map(l => ({ ...l, recentRate: rates[l.kind] }))
   const ctx = usage.context
 
-  const next: Omit<Snapshot, 'gitAuto'> = {
+  const next: Omit<Snapshot, 'gitAuto' | 'gitFolder'> = {
     ...placeFolder(cwd, repo?.root ?? null),
     git: repo,
     model: prettyModel(model),
@@ -426,8 +451,9 @@ async function readAndDraw($: EngineInterface) {
     runtime.cheerUntil = now + CHEER_MS
   }
   // The switches are read last, so one flipped while this refresh ran is not drawn back
-  const gitAuto = repo?.root ? await readGitAuto($, repo.root) : null
-  await update($, snap, () => ({ ...next, gitAuto }))
+  const gitFolder = repo === null ? await plainFolder($, cwd) : null
+  const gitAuto = repo?.root ? await readGitAuto($, repo.root) : gitFolder !== null ? await readFolderAuto($, gitFolder) : null
+  await update($, snap, () => ({ ...next, gitFolder, gitAuto }))
   await alertLimits($, limits, now)
 }
 
@@ -768,6 +794,8 @@ async function toggleCardCompact($: EngineInterface) {
 // ── What the buttons do: quick commit, compact, and the suggestion after a turn
 
 const FILES_SHOWN = 12
+// New files named to the small model, at most
+const NEW_FILES_SENT = 200
 const COMMIT_TIMEOUT_MS = 30_000
 
 // Commits everything in the session's repo with a message the small model writes from the diff, after
@@ -792,18 +820,22 @@ async function commitWithMessage($: EngineInterface) {
     return
   }
   const git = (...args: string[]) => runGit($, root, args, COMMIT_TIMEOUT_MS)
-  const status = await git('status', '--porcelain')
-  // "XY path", or "XY old -> new" for a rename
-  const rows = (status?.stdout ?? '').split('\n').filter(row => row.trim() !== '')
+  // Every file by its own path, those in a new folder too, so one that may hold secrets is seen
+  const status = await git('status', '--porcelain', '-z', '-uall')
+  if (status?.exitCode !== 0) {
+    $.ui.toast('Could not read the changed files')
+    return
+  }
+  const files = parsePorcelainZ(status.stdout)
+  const rows = files.map(file => `${file.code} ${file.path}`)
   if (rows.length === 0) {
     $.ui.toast('Nothing to commit')
     return
   }
-  const paths = rows.map(row => row.slice(3).split(' -> ').pop() ?? row.slice(3))
-  const sensitive = paths.filter(isSensitivePath)
+  const sensitive = files.map(file => file.path).filter(isSensitivePath)
   $.ui.toast('✎  Writing a commit message…')
   const [diff, log] = await Promise.all([git('diff', 'HEAD'), git('log', '-5', '--format=%s')])
-  const untracked = rows.filter(row => row.startsWith('??')).map(row => row.slice(3))
+  const untracked = files.filter(file => file.code === '??').map(file => file.path).slice(0, NEW_FILES_SENT)
   const written = await $.model.complete({
     model: 'haiku',
     maxTokens: 400,
@@ -955,9 +987,13 @@ export const register: Register = (on, options) => {
   // credit lines with attribution off
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
-    const root = (await read($, snap))?.git?.root
-    if (!root) return composed
-    const text = gitGuide(root, await readGitAuto($, root), runtime.config.noAttribution)
+    const shown = await read($, snap)
+    const root = shown?.git?.root
+    const folder = shown?.gitFolder
+    if (!root && !folder) return composed
+    const text = root
+      ? gitGuide(root, await readGitAuto($, root), runtime.config.noAttribution)
+      : gitGuide(folder ?? '', await readFolderAuto($, folder ?? ''), runtime.config.noAttribution, true)
     return { sections: [...composed.sections, { id: 'statusline-band:git', text, scope: 'session' as const }] }
   })
 
@@ -991,16 +1027,18 @@ export const register: Register = (on, options) => {
     const plain = parsePlainGit(command)
     const loose = looseGitSteps(command)
     const cwd = await $.session.cwd()
-    const aliased = await stepsOfAliases($, plain?.dir ?? cwd, loose.aliases)
-    const steps = [...new Set([...(plain?.steps ?? loose.steps), ...aliased])]
+    const aliased = await readAliases($, plain?.dir ?? cwd, loose.aliases)
+    const steps = [...new Set([...(plain?.steps ?? loose.steps), ...aliased.steps])]
     const root = plain?.dir !== undefined ? await repoRoot($, plain.dir) : null
     const auto = root !== null ? await readGitAuto($, root) : REVIEW
     const decision = gitDecision(plain, steps, auto, runtime.permissionMode)
     if (decision === 'pass') return below
     if (decision === 'allow') return { ...kept, allow: true }
     // With gitStrict off, the person trusts their own repo: a shape that is not plain (or does not name its
-    // repo) asks only when a switch of the session's repo, or the repo it names, says ask
-    if (!runtime.config.gitStrict) {
+    // repo) asks only when a switch of the session's repo, or the repo it names, says ask. A force push
+    // asks all the same
+    const isForced = aliased.isForced || (steps.includes('push') && isForcePush(command, loose.aliases))
+    if (!runtime.config.gitStrict && !isForced) {
       const trusted = root ?? (await repoRoot($, cwd))
       const trustedAuto = trusted !== null ? await readGitAuto($, trusted) : REVIEW
       if (steps.every(step => trustedAuto[step])) return below

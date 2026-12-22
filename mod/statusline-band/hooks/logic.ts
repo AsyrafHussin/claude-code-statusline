@@ -35,10 +35,11 @@ export const shirtText = (initials: string) => {
   return ` ${a} ${b} `
 }
 
-// claude-opus-5-5 → Opus 5.5; anything else is shown as it came
+// claude-opus-5-5 → Opus 5.5, claude-opus-5 → Opus 5 (a date after it is no minor version); anything
+// else is shown as it came
 export const prettyModel = (id: string) => {
-  const [, family, major, minor] = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(id) ?? []
-  return family ? `${family[0]?.toUpperCase()}${family.slice(1)} ${major}.${minor}` : id
+  const [, family, major, minor] = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(id) ?? []
+  return family ? `${family[0]?.toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ''}` : id
 }
 
 // Tokens as 999, 2k, 2.4m or 1.2b; a count that would round up to "1000k" or "1000.0m" takes the next unit
@@ -235,7 +236,8 @@ export const parsePlainGit = (command: string): PlainGit | null => {
 // a command starts (after &&, ;, |, a newline, a subshell, `sh -c "`, eval) or behind a wrapper (env,
 // xargs, timeout, sudo, VAR=value...), as a path (/usr/bin/git), quoted ("git") or escaped (\git), with
 // any of its own options before the verb. Reading too much only asks more.
-const COMMAND_START = String.raw`(?:^|[;&|\n(\`{!]|\$\(|-c\s+["']|\beval\s+["']?)\s*`
+// A shell keyword (then, do, if...) may stand before it, and the shell's -c may ride with others (-lc)
+const COMMAND_START = String.raw`(?:^|[;&|\n()\`{!]|\$\(|-[A-Za-z]*c\s+\$?["']|\beval\s+["']?)\s*(?:(?:then|do|else|elif|if|while|until)\s+(?:!\s*)?)*`
 const WRAPPER = String.raw`(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|command|builtin|exec|time|nice|nohup|xargs|sudo|doas|caffeinate|stdbuf|timeout|ionice|unbuffer|chronic)`
 const GIT_WORD = String.raw`["'\\]?(?:\S*/)?git["']?`
 const GIT_OPTION = String.raw`(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|super-prefix|config-env)(?:=|\s+)\S+|-\S+)`
@@ -259,19 +261,29 @@ const OTHER_VERBS = new Set([
 export type LooseGit = { steps: GitStep[]; aliases: string[] }
 
 // A heredoc's body is data unless a shell reads it: "python3 - <<'EOF'" or "cat <<EOF" feed text to a
-// program, "bash <<EOF" runs it. Bodies fed to anything but a shell are left out before reading for git
-const HEREDOC_FED = /(^|\n)([^\n]*?)<<-?\s*(['"]?)(\w+)\3[^\n]*\n[\s\S]*?\n\s*\4\s*(?=\n|$)/g
+// program, "bash <<EOF" runs it. Bodies fed to anything but a shell are left out before reading for git;
+// what follows the marker on its own line ("<<EOF && git push") is a command, and stays
+const HEREDOC_FED = /(^|\n)([^\n]*?)<<-?\s*(['"]?)(\w+)\3([^\n]*)\n([\s\S]*?)\n\s*\4\s*(?=\n|$)/g
 const SHELL_READS = /(?:^|[\s;&|(])(?:sh|bash|zsh|dash|ksh|fish|eval|source|\.)\s*(?:-\S+\s*)*$/
 
+// A shell named after the marker, as in "cat <<EOF | bash"
+const SHELL_AFTER = /(?:^|[\s;&|(/])(?:sh|bash|zsh|dash|ksh|fish)(?=[\s;&|)]|$)/
+
 export const withoutDataHeredocs = (command: string) =>
-  command.replace(HEREDOC_FED, (whole, start: string, before: string) =>
-    SHELL_READS.test(before.trim().replace(/\s*<*$/, '')) ? whole : `${start}${before}<<HEREDOC`,
-  )
+  command.replace(HEREDOC_FED, (whole, start: string, before: string, quote: string, _marker: string, after: string, body: string) => {
+    const isRun = SHELL_READS.test(before.trim().replace(/\s*<*$/, '')) || SHELL_AFTER.test(after)
+    // Behind an unquoted marker the shell runs $(...) and backticks in the body
+    const isExpanded = quote === '' && /\$\(|`/.test(body)
+    return isRun || isExpanded ? whole : `${start}${before}<<HEREDOC${after}`
+  })
+
+// A backslash at a line's end carries the command on to the next one
+const joinLines = (command: string) => command.replace(/\\\n/g, ' ')
 
 export const looseGitSteps = (command: string): LooseGit => {
   const steps = new Set<GitStep>()
   const aliases = new Set<string>()
-  for (const [, verb = ''] of withoutDataHeredocs(command).matchAll(LOOSE_STEP)) {
+  for (const [, verb = ''] of joinLines(withoutDataHeredocs(command)).matchAll(LOOSE_STEP)) {
     if (verb === 'push') steps.add('push')
     else if (verb === 'add' || verb === 'commit') steps.add('commit')
     else if (!OTHER_VERBS.has(verb)) aliases.add(verb)
@@ -279,14 +291,39 @@ export const looseGitSteps = (command: string): LooseGit => {
   return { steps: [...steps], aliases: [...aliases] }
 }
 
-// The steps a git alias takes, from its expansion: a shell alias ("!...") may do anything, so both
-export const aliasSteps = (expansion: string): GitStep[] => {
+// Whether a command force pushes, read loosely: --force in any spelling, -f alone or among other short
+// flags, --mirror, or a +refspec, after a "push" (or an alias given) in the same command
+export const isForcePush = (command: string, aliases: string[] = []) =>
+  new RegExp(
+    String.raw`\b(?:${['push', ...aliases].join('|')})\b[^;&|\n]*?\s["']?(?:--for\S*|--mir\S*|-[A-Za-z0-9]*f[A-Za-z0-9]*(?=["'\s;&|)]|$)|\+\S)`,
+  ).test(joinLines(withoutDataHeredocs(command)))
+
+// What a git alias does, from its expansion: a shell alias ("!...") may do anything, so both steps; any
+// other is read as the git command it stands for, which may name a further alias
+const readAlias = (expansion: string): LooseGit => {
   const text = expansion.trim()
-  if (text.startsWith('!')) return ['commit', 'push']
-  const [verb] = text.split(/\s+/)
-  if (verb === 'push') return ['push']
-  if (verb === 'add' || verb === 'commit') return ['commit']
-  return []
+  return text.startsWith('!') ? { steps: ['commit', 'push'], aliases: [] } : looseGitSteps(`git ${text}`)
+}
+export const aliasSteps = (expansion: string): GitStep[] => readAlias(expansion).steps
+
+// Follows aliases to the steps they take, through aliases of aliases; `lookup` gives an alias's
+// expansion, or null for a word that is none
+export const followAliases = async (names: string[], lookup: (name: string) => Promise<string | null>) => {
+  const steps = new Set<GitStep>()
+  let isForced = false
+  const seen = new Set<string>()
+  const waiting = [...names]
+  for (let name = waiting.shift(); name !== undefined; name = waiting.shift()) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    const expansion = await lookup(name)
+    if (expansion === null) continue
+    const found = readAlias(expansion)
+    for (const step of found.steps) steps.add(step)
+    if (isForcePush(expansion)) isForced = true
+    waiting.push(...found.aliases)
+  }
+  return { steps: [...steps], isForced }
 }
 
 // The main checkout of a repo, from `git rev-parse --path-format=absolute --git-common-dir` run in it:
@@ -296,12 +333,26 @@ export const mainCheckout = (root: string, commonDir: string | null) => {
   return dir ? dir.replace(/\/\.git\/?$/, '') : root
 }
 
-// The switches of a repo: its own entry, else its main checkout's (for a linked worktree), else ask
+type Switches = Record<GitStep, boolean>
+
+// The switches set on the nearest folder at or above a path. It climbs whole folder names, so
+// "/code/app" never stands for "/code/app-old"
+export const folderSwitches = (folders: Record<string, Switches>, path: string): Switches | undefined => {
+  for (let dir = path; dir.startsWith('/'); dir = dir.slice(0, dir.lastIndexOf('/')) || '/') {
+    if (folders[dir] !== undefined) return folders[dir]
+    if (dir === '/') break
+  }
+  return undefined
+}
+
+// The switches of a repo: its own entry, else its main checkout's (for a linked worktree), else those of
+// the nearest folder that holds the main checkout, else ask
 export const switchesFor = (
-  all: Record<string, Record<GitStep, boolean>>,
+  all: Record<string, Switches>,
   root: string,
   main: string,
-): Record<GitStep, boolean> => ({ commit: false, push: false, ...(all[root] ?? all[main]) })
+  folders: Record<string, Switches> = {},
+): Switches => ({ commit: false, push: false, ...(all[root] ?? all[main] ?? folderSwitches(folders, main)) })
 
 // What the switches make of a command. Allow only a plain one that names its repo (-C /path) with every
 // step on auto, and never in plan mode; ask for any other that takes a git step, since its repo or its
@@ -363,6 +414,32 @@ export const parseStatusV2 = (text: string) => {
   return { branch, upstream, ahead, behind, stashed, changed }
 }
 
+// "git status --porcelain -z" as each path and its two-letter code. With -z a path comes as it is, never
+// quoted; a rename or a copy is followed by the path it came from, which is left out
+export const parsePorcelainZ = (text: string) => {
+  const files: { code: string; path: string }[] = []
+  const parts = text.split('\0')
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i] ?? ''
+    if (part.length < 4) continue
+    const code = part.slice(0, 2)
+    files.push({ code, path: part.slice(3) })
+    if (/[RC]/.test(code)) i += 1
+  }
+  return files
+}
+
+// The pace readings to keep for windows the present reading does not mention: a session that has had no
+// reply yet reads no limits, and must not wipe what the others logged. A window goes once it has reset,
+// or once its newest reading is older than the lookback
+export const keptPace = <R extends { t: number }>(log: Record<string, R[]>, now: number, lookbackMs: number) =>
+  Object.fromEntries(
+    Object.entries(log).filter(([id, readings]) => {
+      const newest = readings[readings.length - 1]
+      return Date.parse(id.slice(id.indexOf('@') + 1)) > now && newest !== undefined && now - newest.t <= lookbackMs
+    }),
+  )
+
 // Paths that may hold secrets, to warn about before they are committed
 const SENSITIVE = /(?:^|\/)(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|keystore|jks)|id_(?:rsa|dsa|ecdsa|ed25519)|credentials(?:\.json)?|secrets?\.[a-z]+|\.npmrc|\.netrc)$/i
 export const isSensitivePath = (path: string) => SENSITIVE.test(path.trim())
@@ -372,8 +449,9 @@ export const shellQuote = (text: string) => (text.includes("'") ? null : `'${tex
 
 // What the system prompt tells Claude about git in the session's repo: what each switch asks of it (on
 // auto it commits or pushes on its own; on ask only when asked), the plain form the switches let
-// through, and no credit lines when the person turned attribution off
-export const gitGuide = (root: string, auto: Record<GitStep, boolean>, noAttribution: boolean) => {
+// through, and no credit lines when the person turned attribution off. For a folder that is no repo, the
+// same for the repos inside it, each named by its own path
+export const gitGuide = (root: string, auto: Record<GitStep, boolean>, noAttribution: boolean, isFolder = false) => {
   const name = root.split('/').filter(Boolean).pop() ?? root
   const state = (step: GitStep) => (auto[step] ? 'auto' : 'ask')
   const commit = auto.commit
@@ -384,14 +462,14 @@ export const gitGuide = (root: string, auto: Record<GitStep, boolean>, noAttribu
       ? 'Push on your own, right after each commit.'
       : 'When the user has you commit, push right after.'
     : 'Push only when the user asks; they confirm each push.'
-  const repo = shellQuote(root)
+  const repo = isFolder ? "'/absolute/path/of/the/repo'" : shellQuote(root)
   const form =
     repo === null
       ? 'This repo path holds a single quote, so the plain form cannot name it: every git add, commit and push here asks.'
       : `When you add, commit or push here, use only the plain form, so the switches can let it through: \`git -C ${repo} add <files>\`, \`git -C ${repo} commit -m '<message>'\` and \`git -C ${repo} push\`, joined with && when you do more than one, every step with that same -C. Put the whole message in single quotes (it may span lines) and leave apostrophes out of it. Do not use heredocs, $(...), cd, pipes, or git options before the step: any of those always asks.`
   return [
     `# Git in ${name}`,
-    `The user's git switches for this repo: commit is ${state('commit')}, push is ${state('push')}. ${commit} ${push}`,
+    `${isFolder ? 'This folder is not a git repo. The user\'s git switches for the repos inside it, except one with switches of its own' : "The user's git switches for this repo"}: commit is ${state('commit')}, push is ${state('push')}. ${commit} ${push}`,
     form,
     ...(noAttribution
       ? ['Do not credit Claude in commits or pull requests: no Co-Authored-By line naming Claude, no Claude-Session line, no "Generated with Claude Code" footer.']

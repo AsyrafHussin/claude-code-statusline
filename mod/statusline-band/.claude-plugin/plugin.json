@@ -51,7 +51,7 @@
     "gitStrict": {
       "type": "boolean",
       "title": "Strict git switches",
-      "description": "On: with a switch on auto, only plain git commands naming their repo with -C run without a prompt; any other shape asks. Off: any git command runs without a prompt while the repo's switch is on auto",
+      "description": "On: with a switch on auto, only plain git commands naming their repo with -C run without a prompt; any other shape asks. Off: any git command but a force push runs without a prompt while the repo's switch is on auto",
       "default": true
     },
     "spotify": {
