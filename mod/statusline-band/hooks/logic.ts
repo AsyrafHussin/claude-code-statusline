@@ -548,7 +548,7 @@ export const gitGuide = (root: string, auto: Record<GitStep, boolean>, noAttribu
   const form =
     repo === null
       ? 'This repo path holds a single quote, so the plain form cannot name it: every git add, commit and push here asks.'
-      : `When you add, commit or push here, use only the plain form, so the switches can let it through: \`git -C ${repo} add <files>\`, \`git -C ${repo} commit -m '<message>'\` and \`git -C ${repo} push\`, joined with && when you do more than one, every step with that same -C. Put the whole message in single quotes (it may span lines) and leave apostrophes out of it. Do not use heredocs, $(...), cd, pipes, or git options before the step: any of those always asks.`
+      : `When you add, commit or push here, use only the plain form, so the switches can let it through: \`git -C ${repo} add <files>\`, \`git -C ${repo} commit -m '<message>'\` and \`git -C ${repo} push\`, joined with && when you do more than one, every step with that same -C. Put the whole message in single quotes (it may span lines) and leave apostrophes out of it. Do not use heredocs, $(...), cd, pipes, or git options before the step: any of those always asks. So does any other git step joined to these (fetch, merge, rebase, pull): run it in a Bash call of its own, before or after. Every commit takes -m, one that finishes a merge too (\`commit -m 'Merge origin/main'\`): --no-edit, --amend and -F always ask.`
   return [
     `# Git in ${name}`,
     `${isFolder ? 'This folder is not a git repo. The user\'s git switches for the repos inside it, except one with switches of its own' : "The user's git switches for this repo"}: commit is ${state('commit')}, push is ${state('push')}. ${commit} ${push}`,

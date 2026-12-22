@@ -567,6 +567,21 @@ describe('git guide', () => {
     expect(neither.includes('Push only when the user asks')).toBe(true)
   })
 
+  test('tells Claude to keep fetch and merge apart, and to finish a merge with -m', () => {
+    const guide = gitGuide('/code/repo', { commit: true, push: true }, false)
+    expect(guide).toContain('any other git step joined to these (fetch, merge, rebase, pull)')
+    expect(guide).toContain("`commit -m 'Merge origin/main'`")
+    // What the guide says holds: the joined and --no-edit shapes ask, the shapes it names in their place do not
+    const auto = { commit: true, push: true }
+    const decide = (command: string) => gitDecision(parsePlainGit(command), looseGitSteps(command).steps, auto)
+    const git = "git -C '/tmp/s/wt-5'"
+    expect(decide(`${git} add -A && ${git} commit -m 'x' && ${git} fetch origin && ${git} merge origin/main`)).toBe('ask')
+    expect(decide(`${git} add -A && ${git} commit --no-edit && ${git} push`)).toBe('ask')
+    expect(decide(`${git} add -A && ${git} commit -m 'x'`)).toBe('allow')
+    expect(decide(`${git} fetch origin && ${git} merge origin/main`)).toBe('pass')
+    expect(decide(`${git} add -A && ${git} commit -m 'Merge origin/main' && ${git} push -u origin feat/5-backups`)).toBe('allow')
+  })
+
   test('quotes the repo path, and says so when it cannot', () => {
     expect(gitGuide('/Users/x/My Projects/app', { commit: true, push: true }, false).includes("git -C '/Users/x/My Projects/app' push")).toBe(true)
     expect(gitGuide("/Users/x/it's", { commit: true, push: true }, false).includes('cannot name it')).toBe(true)
