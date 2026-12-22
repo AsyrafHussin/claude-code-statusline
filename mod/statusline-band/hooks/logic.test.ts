@@ -567,9 +567,9 @@ describe('git guide', () => {
     expect(neither.includes('Push only when the user asks')).toBe(true)
   })
 
-  test('tells Claude to keep fetch and merge apart, and to finish a merge with -m', () => {
+  test('tells Claude to keep rm, fetch and merge apart, and to finish a merge with -m', () => {
     const guide = gitGuide('/code/repo', { commit: true, push: true }, false)
-    expect(guide).toContain('any other git step joined to these (fetch, merge, rebase, pull)')
+    expect(guide).toContain('any other git step joined to these (rm, mv, fetch, merge, rebase, pull, switch, tag)')
     expect(guide).toContain("`commit -m 'Merge origin/main'`")
     // What the guide says holds: the joined and --no-edit shapes ask, the shapes it names in their place do not
     const auto = { commit: true, push: true }
@@ -579,6 +579,10 @@ describe('git guide', () => {
     expect(decide(`${git} add -A && ${git} commit --no-edit && ${git} push`)).toBe('ask')
     expect(decide(`${git} add -A && ${git} commit -m 'x'`)).toBe('allow')
     expect(decide(`${git} fetch origin && ${git} merge origin/main`)).toBe('pass')
+    expect(decide(`${git} rm src/old.ts && ${git} add -A && ${git} commit -m 'x'`)).toBe('ask')
+    expect(decide(`${git} rm src/old.ts`)).toBe('pass')
+    expect(decide(`${git} tag -a v1.2.0 -m 'x' && ${git} push origin v1.2.0`)).toBe('ask')
+    expect(decide(`${git} push origin v1.2.0`)).toBe('allow')
     expect(decide(`${git} add -A && ${git} commit -m 'Merge origin/main' && ${git} push -u origin feat/5-backups`)).toBe('allow')
   })
 
