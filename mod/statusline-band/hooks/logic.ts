@@ -289,6 +289,20 @@ export const aliasSteps = (expansion: string): GitStep[] => {
   return []
 }
 
+// The main checkout of a repo, from `git rev-parse --path-format=absolute --git-common-dir` run in it:
+// a linked worktree's common dir is the main checkout's .git. Without an answer, the root itself
+export const mainCheckout = (root: string, commonDir: string | null) => {
+  const dir = commonDir?.trim()
+  return dir ? dir.replace(/\/\.git\/?$/, '') : root
+}
+
+// The switches of a repo: its own entry, else its main checkout's (for a linked worktree), else ask
+export const switchesFor = (
+  all: Record<string, Record<GitStep, boolean>>,
+  root: string,
+  main: string,
+): Record<GitStep, boolean> => ({ commit: false, push: false, ...(all[root] ?? all[main]) })
+
 // What the switches make of a command. Allow only a plain one that names its repo (-C /path) with every
 // step on auto, and never in plan mode; ask for any other that takes a git step, since its repo or its
 // shape is uncertain; pass the rest to the usual permissions

@@ -15,6 +15,8 @@ import {
   formatUsd,
   fromBase64,
   gitDecision,
+  mainCheckout,
+  switchesFor,
   isSensitivePath,
   withoutDataHeredocs,
   looseGitSteps,
@@ -253,6 +255,38 @@ describe('git switches', () => {
     ]) {
       expect(decide(command, all)).toBe('ask')
     }
+  })
+
+  test('a linked worktree finds its main checkout from the common dir', () => {
+    expect(mainCheckout('/code/app-wt', '/code/app/.git\n')).toBe('/code/app')
+    expect(mainCheckout('/code/app', '/code/app/.git')).toBe('/code/app')
+    expect(mainCheckout('/code/app', null)).toBe('/code/app')
+    expect(mainCheckout('/code/app', '')).toBe('/code/app')
+  })
+
+  test('a worktree inherits auto from its main checkout', () => {
+    const auto = switchesFor({ '/code/app': all }, '/code/app-wt', '/code/app')
+    expect(auto).toEqual(all)
+    expect(decide("git -C /code/app-wt add . && git -C /code/app-wt commit -m 'x' && git -C /code/app-wt push", auto)).toBe('allow')
+  })
+
+  test("a worktree's own entry wins over its main checkout", () => {
+    const auto = switchesFor({ '/code/app': all, '/code/app-wt': { commit: true, push: false } }, '/code/app-wt', '/code/app')
+    expect(auto).toEqual({ commit: true, push: false })
+    expect(decide('git -C /code/app-wt push', auto)).toBe('ask')
+  })
+
+  test('a repo with no entry, nor its main checkout, asks', () => {
+    const auto = switchesFor({ '/code/app': all }, '/code/other-wt', '/code/other')
+    expect(auto).toEqual(none)
+    expect(decide('git -C /code/other-wt push', auto)).toBe('ask')
+    expect(decide("git -C /code/other-wt commit -m 'x'", auto)).toBe('ask')
+  })
+
+  test('a force push in a worktree asks, even with auto inherited', () => {
+    const auto = switchesFor({ '/code/app': all }, '/code/app-wt', '/code/app')
+    expect(decide('git -C /code/app-wt push --force', auto)).toBe('ask')
+    expect(decide('git -C /code/app-wt push origin +main', auto)).toBe('ask')
   })
 
   test('reading steps ride along without asking', () => {

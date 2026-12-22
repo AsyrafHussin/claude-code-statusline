@@ -17,6 +17,8 @@ import {
   lyricsUrl,
   parseLyrics,
   gitDecision,
+  mainCheckout,
+  switchesFor,
   gitGuide,
   isSensitivePath,
   looseGitSteps,
@@ -296,17 +298,26 @@ async function readGit($: EngineInterface, cwd: string): Promise<Snapshot['git']
 const readAllGitAuto = async ($: EngineInterface) =>
   ((await $.store.get(GIT_AUTO_KEY)) as Record<string, GitAuto> | undefined) ?? {}
 
-async function readGitAuto($: EngineInterface, root: string): Promise<GitAuto> {
-  return { ...REVIEW, ...(await readAllGitAuto($))[root] }
+// A worktree with no switches of its own takes those of the repo it was made from
+async function mainCheckoutOf($: EngineInterface, root: string) {
+  const common = await runGit($, root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  return mainCheckout(root, common?.exitCode === 0 ? common.stdout : null)
 }
 
-// Flips one switch, auto or ask, for the repo the session is in, and redraws the band with it
+async function readGitAuto($: EngineInterface, root: string): Promise<GitAuto> {
+  return switchesFor(await readAllGitAuto($), root, await mainCheckoutOf($, root))
+}
+
+// Flips one switch, auto or ask, for the repo the session is in, and redraws the band with it. A
+// worktree flips from the switches it shows, inherited ones included, and from then on keeps its own
 async function toggleGitAuto($: EngineInterface, step: GitStep) {
   const root = (await read($, snap))?.git?.root
   if (!root) return
+  const main = await mainCheckoutOf($, root)
   // Read right before the write, so a switch another session flipped meanwhile is kept
   const all = await readAllGitAuto($)
-  const next = { ...REVIEW, ...all[root], [step]: !(all[root]?.[step] ?? false) }
+  const was = switchesFor(all, root, main)
+  const next = { ...was, [step]: !was[step] }
   await $.store.set(GIT_AUTO_KEY, { ...all, [root]: next })
   await update($, snap, was => (was ? { ...was, gitAuto: next } : was))
 }
