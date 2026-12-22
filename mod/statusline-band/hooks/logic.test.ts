@@ -344,6 +344,48 @@ describe('git switches', () => {
     }
   })
 
+  test('reads past option values that hold spaces', () => {
+    for (const command of [
+      'git -C "/Users/x/My Projects/app" push',
+      "git -C '/Users/x/My Projects/app' push --force",
+      'git -C /My\\ Projects/app push',
+      'git -C "$(git rev-parse --show-toplevel)" push',
+      'git -C $(git rev-parse --show-toplevel) push',
+      'git -C "$(dirname "$x")" push',
+      'git -c "user.name=A B" push',
+      'git --git-dir="/a b/.git" push',
+      'bash -c "git -C \\"/a b\\" push"',
+      "bash -c 'git push' && echo 'done'",
+    ]) {
+      expect(looseGitSteps(command)).toEqual({ steps: ['push'], aliases: [] })
+    }
+    expect(looseGitSteps('git -c user.name="A B" commit -m x').steps).toEqual(['commit'])
+  })
+
+  test('sees a step run by find, a here-string or a pipe to a shell', () => {
+    for (const command of [
+      'find . -type d -exec git -C {} push \\;',
+      'bash <<< "git push"',
+      'echo "git push" | bash',
+    ]) {
+      expect(looseGitSteps(command).steps).toEqual(['push'])
+    }
+    for (const command of ['grep -rn "git push" .', 'rg "git commit" docs | head', 'git log --grep=push', 'git checkout push']) {
+      expect(looseGitSteps(command).steps).toEqual([])
+    }
+  })
+
+  // This one once took the reader minutes, and a hook that overruns judges nothing
+  test('reads a long run of wrapper words at once', () => {
+    expect(looseGitSteps(`${'time env '.repeat(2000)}git push`).steps).toEqual(['push'])
+    expect(looseGitSteps(`${'time '.repeat(2000)}x`).steps).toEqual([])
+  })
+
+  test('a quoted && does not split a plain command', () => {
+    expect(parsePlainGit("git -C /r push origin '&&' git -C /r add .")).toBe(null)
+    expect(parsePlainGit("git -C /r commit -m '&&'")).toEqual({ steps: ['commit'], dir: '/r' })
+  })
+
   test('sees what runs beside or through a heredoc', () => {
     expect(looseGitSteps("cat > notes.md <<'EOF' && git push\nhi\nEOF").steps).toEqual(['push'])
     expect(looseGitSteps("git commit -F - <<'EOF' && git push\nmsg\nEOF").steps).toEqual(['commit', 'push'])

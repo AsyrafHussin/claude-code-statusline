@@ -120,10 +120,13 @@ export type GitStep = 'commit' | 'push'
 // in one repo, with nothing a shell could expand or redirect. Anything else is not plain, and asks.
 export type PlainGit = { steps: GitStep[]; dir?: string }
 
+// The && between two steps; a quoted '&&' is a word like any other
+const AND = Symbol('&&')
+
 // Splits a command into words, or gives null when it holds anything beyond plain words, single-quoted
 // text and && (double quotes, $, backticks, ;, |, redirections, newlines outside quotes, ~, globs...)
-const plainWords = (command: string): string[] | null => {
-  const words: string[] = []
+const plainWords = (command: string): (string | typeof AND)[] | null => {
+  const words: (string | typeof AND)[] = []
   let word = ''
   let isInWord = false
   for (let i = 0; i < command.length; i += 1) {
@@ -140,7 +143,7 @@ const plainWords = (command: string): string[] | null => {
       isInWord = false
     } else if (c === '&') {
       if (command[i + 1] !== '&' || isInWord) return null
-      words.push('&&')
+      words.push(AND)
       i += 1
     } else if (/[\w./@%+=:,-]/.test(c)) {
       word += c
@@ -215,8 +218,8 @@ export const parsePlainGit = (command: string): PlainGit | null => {
   const steps = new Set<GitStep>()
   const dirs = new Set<string | undefined>()
   let segment: string[] = []
-  for (const word of [...words, '&&']) {
-    if (word !== '&&') {
+  for (const word of [...words, AND]) {
+    if (typeof word === 'string') {
       segment.push(word)
       continue
     }
@@ -233,18 +236,97 @@ export const parsePlainGit = (command: string): PlainGit | null => {
 }
 
 // The git steps a command may take, read loosely so a step in any shape is still seen. git counts where
-// a command starts (after &&, ;, |, a newline, a subshell, `sh -c "`, eval) or behind a wrapper (env,
-// xargs, timeout, sudo, VAR=value...), as a path (/usr/bin/git), quoted ("git") or escaped (\git), with
-// any of its own options before the verb. Reading too much only asks more.
-// A shell keyword (then, do, if...) may stand before it, and the shell's -c may ride with others (-lc)
-const COMMAND_START = String.raw`(?:^|[;&|\n()\`{!]|\$\(|-[A-Za-z]*c\s+\$?["']|\beval\s+["']?)\s*(?:(?:then|do|else|elif|if|while|until)\s+(?:!\s*)?)*`
-const WRAPPER = String.raw`(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|command|builtin|exec|time|nice|nohup|xargs|sudo|doas|caffeinate|stdbuf|timeout|ionice|unbuffer|chronic)`
-const GIT_WORD = String.raw`["'\\]?(?:\S*/)?git["']?`
-const GIT_OPTION = String.raw`(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|exec-path|super-prefix|config-env)(?:=|\s+)\S+|-\S+)`
-const LOOSE_STEP = new RegExp(
-  String.raw`${COMMAND_START}(?:${WRAPPER}(?:\s+(?!["'\\]?(?:\S*/)?git\b)\S+)*?\s+)*${GIT_WORD}(?:\s+${GIT_OPTION})*\s+["']?([A-Za-z][\w-]*)`,
-  'g',
-)
+// a command starts (after &&, ;, |, a newline, a subshell, a shell keyword, `sh -c "`, eval, `<<<`,
+// find's -exec) or behind a wrapper (env, xargs, timeout, sudo, VAR=value...), as a path (/usr/bin/git),
+// quoted ("git") or escaped (\git), with any of its own options before the verb. Reading too much only
+// asks more. Each git is found first and the text around it read once, so no command takes long to read
+const GIT_WORD = /(?<=^|[\s;&|(){}`!"'$])["'\\]?(?:[^\s"'`;&|()]*\/)?git(?:\.exe)?["']?(?=[ \t])/g
+const STARTS = String.raw`[;&|\n(){!${'`'}]|-[A-Za-z]*c\s+\$?["']?|\beval\s+["']?|<<<\s*\$?["']?|\s-(?:exec|ok)(?:dir)?\s`
+const KEYWORDS = String.raw`[ \t\n]*(?:(?:then|do|else|elif|if|while|until)\s+(?:!\s*)?)*`
+const WRAPPER = String.raw`(?:[A-Za-z_][A-Za-z0-9_]*=|(?:env|command|builtin|exec|time|nice|nohup|xargs|sudo|doas|caffeinate|stdbuf|timeout|ionice|unbuffer|chronic)\s)`
+// What stands between the git before (or the command's start) and this one: a start right before it, or
+// a wrapper at a start anywhere in it
+const AT_START = new RegExp(`(?:${STARTS})${KEYWORDS}$`)
+const BEHIND_WRAPPER = new RegExp(`(?:${STARTS})${KEYWORDS}${WRAPPER}`)
+// Text piped to a shell is run: every git in such a command counts
+const PIPED_TO_SHELL = /\|\s*(?:\S+\s+)?(?:\S*\/)?(?:sh|bash|zsh|dash|ksh|fish)(?=[\s;&|)]|$)/
+// git's options that take the next word as their value
+const VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source'])
+
+// Where the shell word that starts at `from` ends: quotes (escaped ones too, as inside `sh -c "..."`),
+// $(...) and backslashes hold their spaces. An opening without its end near by holds nothing
+const HELD_MAX = 500
+const wordEnd = (text: string, from: number) => {
+  let i = from
+  while (i < text.length) {
+    const c = text[i] ?? ''
+    if (/[\s;&|)<>]/.test(c)) return i
+    const quote = c === '\\' && text[i + 1] === '"' ? '\\"' : c === '"' || c === "'" || c === '`' ? c : ''
+    if (c === '$' && text[i + 1] === '(') {
+      let depth = 0
+      const stop = Math.min(text.length, i + HELD_MAX)
+      let at = i + 1
+      for (; at < stop; at += 1) {
+        if (text[at] === '(') depth += 1
+        else if (text[at] === ')') depth -= 1
+        if (depth === 0) break
+      }
+      i = at < stop ? at + 1 : i + 2
+    } else if (quote) {
+      // A $(...) inside double quotes may hold quotes of its own
+      const stop = Math.min(text.length, i + HELD_MAX)
+      let at = i + quote.length
+      while (at < stop && !text.startsWith(quote, at)) {
+        if (quote === '"' && text.startsWith('$(', at)) {
+          const close = text.indexOf(')', at)
+          at = close === -1 ? at + 2 : close + 1
+        } else at += 1
+      }
+      i = at < stop ? at + quote.length : i + quote.length
+    } else i += c === '\\' ? 2 : 1
+  }
+  return text.length
+}
+
+const VERB = /["'\\]?([A-Za-z](?:[\w-]|\\[\w-])*)/y
+
+// The verb of the git command whose own options start at `from`, or null when there is none. Past more
+// options than anyone writes it is taken for a push, which asks
+const OPTIONS_MAX = 40
+const verbAt = (text: string, from: number) => {
+  let i = from
+  for (let options = 0; ; options += 1) {
+    if (options > OPTIONS_MAX) return 'push'
+    while (text[i] === ' ' || text[i] === '\t') i += 1
+    if (!/^["']?-/.test(text.slice(i, i + 2))) break
+    const end = wordEnd(text, i)
+    const option = text.slice(i, end).replace(/["']/g, '')
+    i = Math.max(end, i + 1)
+    if (VALUE_OPTIONS.has(option)) {
+      while (text[i] === ' ' || text[i] === '\t') i += 1
+      i = wordEnd(text, i)
+    }
+  }
+  VERB.lastIndex = i
+  return VERB.exec(text)?.[1]?.replace(/\\/g, '') ?? null
+}
+
+// The verb of every git command in a text
+const gitVerbs = (command: string) => {
+  // A newline first, so the text's beginning is a start like any other
+  const text = `\n${command}`
+  const isAllRun = PIPED_TO_SHELL.test(text)
+  const verbs: string[] = []
+  let last = 0
+  for (const found of text.matchAll(GIT_WORD)) {
+    const between = text.slice(last, found.index)
+    last = found.index + found[0].length
+    if (!isAllRun && !AT_START.test(between) && !BEHIND_WRAPPER.test(between)) continue
+    const verb = verbAt(text, last)
+    if (verb !== null) verbs.push(verb)
+  }
+  return verbs
+}
 
 // git's own commands besides add, commit and push: the switches leave them to the usual permissions.
 // Any other word after git may be an alias, which the hook looks up
@@ -283,7 +365,7 @@ const joinLines = (command: string) => command.replace(/\\\n/g, ' ')
 export const looseGitSteps = (command: string): LooseGit => {
   const steps = new Set<GitStep>()
   const aliases = new Set<string>()
-  for (const [, verb = ''] of joinLines(withoutDataHeredocs(command)).matchAll(LOOSE_STEP)) {
+  for (const verb of gitVerbs(joinLines(withoutDataHeredocs(command)))) {
     if (verb === 'push') steps.add('push')
     else if (verb === 'add' || verb === 'commit') steps.add('commit')
     else if (!OTHER_VERBS.has(verb)) aliases.add(verb)
