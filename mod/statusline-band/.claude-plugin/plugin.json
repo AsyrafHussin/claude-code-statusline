@@ -63,7 +63,7 @@
     "plan": {
       "type": "string",
       "title": "Plan",
-      "description": "Your Claude plan as the band shows it, such as Max 20x; empty reads it from Claude Code's own config",
+      "description": "Your Claude plan as the band shows it, such as Ultra; empty reads it from Claude Code's own config",
       "default": ""
     },
     "spotifyClientId": {

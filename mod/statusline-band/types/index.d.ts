@@ -82,7 +82,7 @@ export type Snapshot = {
   model: string
   // The effort level, as the last prompt or tool call carried it
   effort?: string
-  // The Claude plan, as "Max 5x" or "Pro"
+  // The Claude plan, as "Ultra" or "Pro"
   plan?: string
   startedAt: number
   now: number

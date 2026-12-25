@@ -664,11 +664,22 @@ describe('spotify', () => {
 })
 
 describe('plan', () => {
-  const config = (type: string, tier: string) =>
-    JSON.stringify({ oauthAccount: { organizationType: type, organizationRateLimitTier: tier, emailAddress: 'x' } })
-  test('names the plan from the account', () => {
-    expect(planLabel(config('claude_max', 'default_claude_max_5x'))).toBe('Max 5x')
-    expect(planLabel(config('claude_max', 'default_claude_max_20x'))).toBe('Max 20x')
+  const config = (type: string, tier: string, planDisplayName?: unknown) =>
+    JSON.stringify({ oauthAccount: { organizationType: type, organizationRateLimitTier: tier, planDisplayName, emailAddress: 'x' } })
+  test('shows the name Claude gives the plan', () => {
+    expect(planLabel(config('claude_max', 'default_claude_max_20x', 'Ultra'))).toBe('Ultra')
+    expect(planLabel(config('claude_max', 'default_claude_max_5x', 'Max'))).toBe('Max')
+    // A later rename needs no change here
+    expect(planLabel(config('claude_max', 'default_claude_max_20x', ' Some New Name\n'))).toBe('Some New Name')
+    expect(planLabel(config('claude_max', '', 'x'.repeat(80)))?.length).toBe(24)
+    expect(planLabel(config('claude_pro', '', ' '))).toBe('Pro')
+    expect(planLabel(config('claude_pro', '', 7))).toBe('Pro')
+  })
+
+  test('with no name, takes the plan from the account type and tier', () => {
+    expect(planLabel(config('claude_max', 'default_claude_max_5x'))).toBe('Max')
+    expect(planLabel(config('claude_max', 'default_claude_max_20x'))).toBe('Ultra')
+    expect(planLabel(config('claude_max', ''))).toBe('Max')
     expect(planLabel(config('claude_pro', ''))).toBe('Pro')
     expect(planLabel(config('claude_team', ''))).toBe('Team')
     expect(planLabel(config('something_else', ''))).toBe(null)

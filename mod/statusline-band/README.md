@@ -2,7 +2,7 @@
 
 A panel above the Claude Code prompt, with Clawd, the Claude Code mascot, standing beside it, and a Spotify card under it with Beatbot, a Spotify mascot.
 
-- **Top edge:** the repo name, branch, and the model with its effort and your Claude plan (Max 5x, Pro...). On the right: the session's cost and tokens, then today's and the last 30 days'.
+- **Top edge:** the repo name, branch, and the model with its effort and your Claude plan (Ultra, Max, Pro...). On the right: the session's cost and tokens, then today's and the last 30 days'.
 - **Middle:** the 5-hour and 7-day rate limits as filling rings, with the reset countdown and the local reset time. `▲ out ~7h` appears when the pace would use a limit up before it resets. Then context usage as a bar.
 - **Bottom edge:** running subagents, uncommitted files and lines, unpushed commits and their lines, commits behind, stashes and the time since the last commit. On the right: the last reply's input (with its cached share) and output tokens, the session length and the time.
 - **Clawd:** runs while Claude works. Otherwise it sweats while a rate limit is at 95% or more, falls asleep after 10 quiet minutes, and cheers when your commits are pushed.
@@ -34,7 +34,7 @@ Each is a row in `/config`, or run `/plugin configure statusline-band@claude-cod
 | `noAttribution` | `false` | Leave Co-Authored-By, Claude-Session and the Claude Code footer out of commits and pull requests |
 | `gitStrict` | `true` | On: with a git switch on auto, only plain commands naming their repo with `-C` run without a prompt. Off: any git command but a force push runs without a prompt while the repo's switch is on auto |
 | `spotify` | `true` | While Spotify runs, show what it plays under the band, with Beatbot dancing, a progress bar and controls (macOS) |
-| `plan` | empty | Your Claude plan as shown, such as `Max 20x`; empty reads it from Claude Code's own `~/.claude.json` (updated when Claude Code starts or signs in) |
+| `plan` | empty | Your Claude plan as shown, such as `Ultra`; empty reads it from Claude Code's own `~/.claude.json` (updated when Claude Code starts or signs in) |
 | `spotifyClientId` | empty | Client ID of your own app at developer.spotify.com/dashboard, for searching Spotify |
 | `spotifyClientSecret` | empty | Client secret of that app. `/config` leaves secret settings out, so keep it in the macOS Keychain instead: `security add-generic-password -U -s statusline-band-spotify -a client-secret -w` (it asks for the secret, hidden) |
 
@@ -62,7 +62,7 @@ It runs these programs, never through a shell. The arguments are fixed except th
 ### What it reads
 
 - **From the session:** the usage Claude Code reports (cost, context, rate limits and when they reset), the model's name, the session id and working folder, the subagents that are running, and the token counts at the end of each turn.
-- **From Claude Code's own `~/.claude.json`:** only your account's plan type and rate-limit tier, once per load, to show the plan.
+- **From Claude Code's own `~/.claude.json`:** only your plan's name, the account's plan type and its rate-limit tier, once per load, to show the plan.
 - **From Spotify, while it runs:** the playing track's name, artist, album, length, position and id, and the shuffle, repeat and volume settings.
 - **From your macOS Keychain:** only the item `statusline-band-spotify`, the Spotify client secret, when you search.
 - **What it never reads:** the text of your prompts or Claude's replies. Of tool calls it reads only Bash commands, to find the git steps the switches cover.

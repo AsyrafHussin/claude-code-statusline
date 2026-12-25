@@ -728,21 +728,22 @@ export const withGlyphs = (
   return toBase64(new Uint8Array(words.buffer))
 }
 
-// The Claude plan, from Claude Code's own ~/.claude.json: "Max 5x", "Max 20x", "Pro", "Team",
-// "Enterprise", or null when the file says no plan (an API key, a missing account)
+// The Claude plan, from Claude Code's own ~/.claude.json: the name Claude gives it ("Ultra", "Max",
+// "Pro"...), so a renamed plan shows its new name by itself. An older file has no name, only the account
+// type and tier, where Max 20x is now Ultra. Null when the file says no plan (an API key, a missing account)
+const PLAN_NAME_MAX = 24
 export const planLabel = (configText: string): string | null => {
-  let account: { organizationType?: unknown; organizationRateLimitTier?: unknown } | undefined
+  let account: { planDisplayName?: unknown; organizationType?: unknown; organizationRateLimitTier?: unknown } | undefined
   try {
     account = (JSON.parse(configText) as { oauthAccount?: typeof account }).oauthAccount
   } catch {
     return null
   }
+  const name = typeof account?.planDisplayName === 'string' ? account.planDisplayName.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim() : ''
+  if (name) return name.slice(0, PLAN_NAME_MAX)
   const type = typeof account?.organizationType === 'string' ? account.organizationType : ''
   const tier = typeof account?.organizationRateLimitTier === 'string' ? account.organizationRateLimitTier : ''
-  if (type === 'claude_max') {
-    const times = /(\d+)x/.exec(tier)?.[1]
-    return times ? `Max ${times}x` : 'Max'
-  }
+  if (type === 'claude_max') return /(?:^|\D)20x/.test(tier) ? 'Ultra' : 'Max'
   const names: Record<string, string> = { claude_pro: 'Pro', claude_team: 'Team', claude_enterprise: 'Enterprise' }
   return names[type] ?? null
 }

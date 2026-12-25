@@ -382,8 +382,8 @@ const readAliases = ($: EngineInterface, dir: string, aliases: string[]) =>
 
 const CHEER_MS = 3500
 
-// The Claude plan: the plan setting when set, else Claude Code's own config, of which only the account
-// type and tier are read, once per load. Claude Code updates that file when it starts or signs in, so
+// The Claude plan: the plan setting when set, else Claude Code's own config, of which only the plan's
+// name and the account type and tier are read, once per load. Claude Code updates that file when it starts or signs in, so
 // an upgrade shows from the next start
 async function readPlan($: EngineInterface) {
   if (runtime.config.plan) return runtime.config.plan
