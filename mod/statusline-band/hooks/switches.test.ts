@@ -147,4 +147,28 @@ describe('a Bash call judged', () => {
     await bash($, 'git push --force | cat')
     expect(seen.store.get('verdict')).toBe('ask')
   })
+
+  describe('with gitStrict off, in a folder that is no repo', () => {
+    const loose = 'cd app && git add -A && git commit -m "x" && git push'
+    const inFolder: [string, string, boolean, Record<string, unknown>, boolean?][] = [
+      ['a loose command runs on the folder auto', loose, false, folderAuto],
+      ['rm joined to a commit runs', "git -C /code/sokmo/app rm a.ts && git -C /code/sokmo/app commit -m 'x'", false, folderAuto],
+      ['a force push asks', 'cd app && git push --force', true, folderAuto],
+      ['a + refspec asks', 'cd app && git push origin +main', true, folderAuto],
+      ['a folder on ask asks', loose, true, { 'git-auto-folders-v1': { '/code/sokmo': ASK } }],
+      ['a folder with no switches asks', loose, true, {}],
+      ['a repo inside set to ask holds it back', loose, true, { ...folderAuto, 'git-auto-v1': { '/code/sokmo/app': ASK } }],
+      ['only the step set to ask is held back', 'cd app && git commit -m "x"', false, { ...folderAuto, 'git-auto-v1': { '/code/sokmo/app': { commit: true, push: false } } }],
+      ['a folder inside set to ask holds it back', loose, true, { 'git-auto-folders-v1': { '/code/sokmo': AUTO, '/code/sokmo/sub': ASK } }],
+      ['a repo on ask beside the folder does not', loose, false, { ...folderAuto, 'git-auto-v1': { '/code/sokmo-old/app': ASK } }],
+      ['a repo git cannot read asks', loose, true, folderAuto, true],
+    ]
+    for (const [name, command, asks, stored, gitFails] of inFolder) {
+      test(name, { plugins: [witness], options: { gitStrict: false } }, async ($, on) => {
+        const seen = world(on, '/code/sokmo', stored, gitFails)
+        await bash($, command)
+        expect(seen.store.get('verdict')).toBe(asks ? 'ask' : 'pass')
+      })
+    }
+  })
 })

@@ -335,6 +335,23 @@ async function readGitAuto($: EngineInterface, root: string): Promise<GitAuto> {
 const readFolderAuto = async ($: EngineInterface, folder: string): Promise<GitAuto> =>
   folderSwitches(await readSwitches($, FOLDER_AUTO_KEY), folder) ?? REVIEW
 
+// What a command that names no repo is judged by in a session whose folder is no repo: the folder's
+// switches. Which repo inside it the command means is not known, so a repo or folder inside that is set
+// to ask holds that step back for all. A repo git cannot read does not pass for a folder
+async function readLooseFolderAuto($: EngineInterface, cwd: string): Promise<GitAuto> {
+  const folder = await plainFolder($, cwd)
+  if (folder === null) return REVIEW
+  const [auto, all, folders] = await Promise.all([
+    readFolderAuto($, folder),
+    readSwitches($, GIT_AUTO_KEY),
+    readSwitches($, FOLDER_AUTO_KEY),
+  ])
+  const inside = [...Object.entries(all), ...Object.entries(folders)]
+    .filter(([path]) => path.startsWith(folder === '/' ? '/' : `${folder}/`))
+    .map(([, own]) => own)
+  return { commit: auto.commit && inside.every(own => own.commit), push: auto.push && inside.every(own => own.push) }
+}
+
 // Flips one switch, auto or ask, for the repo the session is in, or outside one for its folder, and
 // redraws the band with it. It flips from the switch shown, an inherited one included, and from then on
 // the repo or folder keeps its own
@@ -1035,12 +1052,12 @@ export const register: Register = (on, options) => {
     if (decision === 'pass') return below
     if (decision === 'allow') return { ...kept, allow: true }
     // With gitStrict off, the person trusts their own repo: a shape that is not plain (or does not name its
-    // repo) asks only when a switch of the session's repo, or the repo it names, says ask. A force push
-    // asks all the same
+    // repo) asks only when a switch of the session's repo or folder, or the repo it names, says ask. A
+    // force push asks all the same
     const isForced = aliased.isForced || (steps.includes('push') && isForcePush(command, loose.aliases))
     if (!runtime.config.gitStrict && !isForced) {
       const trusted = root ?? (await repoRoot($, cwd))
-      const trustedAuto = trusted !== null ? await readGitAuto($, trusted) : REVIEW
+      const trustedAuto = trusted !== null ? await readGitAuto($, trusted) : await readLooseFolderAuto($, cwd)
       if (steps.every(step => trustedAuto[step])) return below
     }
     // Under the dialog: what this step takes with it, in the repo it names or the session's

@@ -32,7 +32,7 @@ Each is a row in `/config`, or run `/plugin configure statusline-band@claude-cod
 | `padRows` | `1` | Empty rows above and below the stats, 0 to 2 |
 | `historyDays` | `30` | Days the rolling cost and the history pane cover, 7 to 62 |
 | `noAttribution` | `false` | Leave Co-Authored-By, Claude-Session and the Claude Code footer out of commits and pull requests |
-| `gitStrict` | `true` | On: with a git switch on auto, only plain commands naming their repo with `-C` run without a prompt. Off: any git command but a force push runs without a prompt while the repo's switch is on auto |
+| `gitStrict` | `true` | On: with a git switch on auto, only plain commands naming their repo with `-C` run without a prompt. Off: any git command but a force push runs without a prompt while the repo's switch is on auto. In a folder that is no repo, the folder's switch counts, and a repo inside it set to ask makes every such command ask |
 | `spotify` | `true` | While Spotify runs, show what it plays under the band, with Beatbot dancing, a progress bar and controls (macOS) |
 | `plan` | empty | Your Claude plan as shown, such as `Ultra`; empty reads it from Claude Code's own `~/.claude.json` (updated when Claude Code starts or signs in) |
 | `spotifyClientId` | empty | Client ID of your own app at developer.spotify.com/dashboard, for searching Spotify |
